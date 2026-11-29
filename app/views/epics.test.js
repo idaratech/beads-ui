@@ -103,7 +103,16 @@ describe('views/epics', () => {
     await view.load();
     const header = mount.querySelector('.epic-header');
     expect(header).not.toBeNull();
-    // After expansion, only non-closed child should be present
+    // Children are grouped by wave: W1 (open) first, then "No wave", which
+    // starts collapsed because its only child is closed.
+    const group_headers = Array.from(
+      mount.querySelectorAll('tr.wave-group__header')
+    );
+    expect(
+      group_headers.map((h) => (h.textContent || '').replace(/\s+/g, ' '))
+    ).toEqual([' ▾ W1 1 ready 0/1 ', ' ▸ No wave 1/1 ']);
+    expect(mount.querySelectorAll('tr.epic-row').length).toBe(1);
+    group_headers[1].dispatchEvent(new MouseEvent('click', { bubbles: true }));
     const rows = mount.querySelectorAll('tr.epic-row');
     expect(rows.length).toBe(2);
     // Wave column: header present, chip shows the wave label only, as W{n}
@@ -120,7 +129,7 @@ describe('views/epics', () => {
     expect(navCalls[0]).toBe('UI-2');
   });
 
-  test('sorts children by priority then created_at asc', async () => {
+  test('sorts children by bead id in natural order', async () => {
     document.body.innerHTML = '<div id="m"></div>';
     const mount = /** @type {HTMLElement} */ (document.getElementById('m'));
     const data = {
@@ -232,7 +241,7 @@ describe('views/epics', () => {
         r.querySelector('td.mono')
       )?.textContent?.trim()
     );
-    expect(ids).toEqual(['UI-12', 'UI-11', 'UI-13']);
+    expect(ids).toEqual(['UI-11', 'UI-12', 'UI-13']);
   });
 
   test('clicking inputs/selects inside a row does not navigate', async () => {
@@ -537,5 +546,326 @@ describe('views/epics', () => {
       mount.querySelector('tr.epic-row td:nth-child(3) input[type="text"]')
     );
     expect(input).not.toBeNull();
+  });
+
+  test('groups children by wave, collapses finished waves, toggles on click', async () => {
+    document.body.innerHTML = '<div id="m"></div>';
+    const mount = /** @type {HTMLElement} */ (document.getElementById('m'));
+    const stores = new Map();
+    const listeners = new Set();
+    /** @param {string} id */
+    const getStore = (id) => {
+      let s = stores.get(id);
+      if (!s) {
+        s = createSubscriptionIssueStore(id);
+        stores.set(id, s);
+        s.subscribe(() => {
+          for (const fn of Array.from(listeners)) {
+            fn();
+          }
+        });
+      }
+      return s;
+    };
+    const issueStores = {
+      getStore,
+      /** @param {string} id */
+      snapshotFor(id) {
+        return getStore(id).snapshot().slice();
+      },
+      /** @param {() => void} fn */
+      subscribe(fn) {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      }
+    };
+    getStore('tab:epics').applyPush({
+      type: 'snapshot',
+      id: 'tab:epics',
+      revision: 1,
+      issues: [{ id: 'P-1', title: 'PRD', issue_type: 'epic' }]
+    });
+    const view = createEpicsView(
+      mount,
+      /** @type {any} */ ({ updateIssue: vi.fn() }),
+      () => {},
+      createSubscriptionStore(async () => {}),
+      /** @type {any} */ (issueStores)
+    );
+    await view.load();
+    getStore('detail:P-1').applyPush({
+      type: 'snapshot',
+      id: 'detail:P-1',
+      revision: 1,
+      issues: [
+        {
+          id: 'P-1',
+          issue_type: 'epic',
+          dependents: [
+            {
+              id: 'P-1.3',
+              title: 'Slice B',
+              status: 'open',
+              priority: 1,
+              labels: ['wave-1']
+            },
+            {
+              id: 'P-1.1',
+              title: 'Contract',
+              status: 'closed',
+              priority: 1,
+              labels: ['wave-0']
+            },
+            {
+              id: 'P-1.2',
+              title: 'Slice A',
+              status: 'in_progress',
+              priority: 1,
+              labels: ['wave-1']
+            },
+            { id: 'P-1.4', title: 'Bug', status: 'open', priority: 2 }
+          ]
+        }
+      ]
+    });
+    await view.load();
+    /** @returns {string[]} */
+    const groupKeys = () =>
+      Array.from(mount.querySelectorAll('tbody.wave-group')).map(
+        (g) => g.getAttribute('data-wave') || ''
+      );
+    /** @returns {string[]} */
+    const visibleIds = () =>
+      Array.from(mount.querySelectorAll('tr.epic-row')).map(
+        (r) => r.getAttribute('data-issue-id') || ''
+      );
+    expect(groupKeys()).toEqual(['wave-0', 'wave-1', 'none']);
+    // Wave 0 is finished, so it starts collapsed; the others are open.
+    expect(visibleIds()).toEqual(['P-1.2', 'P-1.3', 'P-1.4']);
+    const w1 = /** @type {HTMLElement} */ (
+      mount.querySelector(
+        'tbody.wave-group[data-wave="wave-1"] tr.wave-group__header'
+      )
+    );
+    expect(w1.getAttribute('aria-expanded')).toBe('true');
+    expect((w1.textContent || '').replace(/\s+/g, ' ')).toContain('0/2');
+    // Collapse wave 1, open wave 0; the choice survives a data push.
+    w1.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const w0 = /** @type {HTMLElement} */ (
+      mount.querySelector(
+        'tbody.wave-group[data-wave="wave-0"] tr.wave-group__header'
+      )
+    );
+    w0.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    );
+    expect(visibleIds()).toEqual(['P-1.1', 'P-1.4']);
+    getStore('detail:P-1').applyPush({
+      type: 'snapshot',
+      id: 'detail:P-1',
+      revision: 2,
+      issues: [
+        {
+          id: 'P-1',
+          issue_type: 'epic',
+          dependents: [
+            {
+              id: 'P-1.3',
+              title: 'Slice B',
+              status: 'closed',
+              priority: 1,
+              labels: ['wave-1']
+            },
+            {
+              id: 'P-1.1',
+              title: 'Contract',
+              status: 'closed',
+              priority: 1,
+              labels: ['wave-0']
+            },
+            {
+              id: 'P-1.2',
+              title: 'Slice A',
+              status: 'open',
+              priority: 1,
+              labels: ['wave-1']
+            },
+            { id: 'P-1.4', title: 'Bug', status: 'open', priority: 2 }
+          ]
+        }
+      ]
+    });
+    await view.load();
+    expect(visibleIds()).toEqual(['P-1.1', 'P-1.4']);
+  });
+
+  test('slices expand into tasks sorted by bead id; wave headers say what the wave waits on', async () => {
+    document.body.innerHTML = '<div id="m"></div>';
+    const mount = /** @type {HTMLElement} */ (document.getElementById('m'));
+    const stores = new Map();
+    const listeners = new Set();
+    /** @param {string} id */
+    const getStore = (id) => {
+      let s = stores.get(id);
+      if (!s) {
+        s = createSubscriptionIssueStore(id);
+        stores.set(id, s);
+        s.subscribe(() => {
+          for (const fn of Array.from(listeners)) fn();
+        });
+      }
+      return s;
+    };
+    const issueStores = {
+      getStore,
+      /** @param {string} id */
+      snapshotFor: (id) => getStore(id).snapshot().slice(),
+      /** @param {() => void} fn */
+      subscribe(fn) {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      }
+    };
+    getStore('tab:epics').applyPush({
+      type: 'snapshot',
+      id: 'tab:epics',
+      revision: 1,
+      issues: [{ id: 'P', title: 'PRD', issue_type: 'epic' }]
+    });
+    const view = createEpicsView(
+      mount,
+      /** @type {any} */ ({ updateIssue: vi.fn() }),
+      () => {},
+      createSubscriptionStore(async () => {}),
+      /** @type {any} */ (issueStores)
+    );
+    await view.load();
+    const recent = new Date(Date.now() - 2 * 3600_000).toISOString();
+    getStore('detail:P').applyPush({
+      type: 'snapshot',
+      id: 'detail:P',
+      revision: 1,
+      issues: [
+        {
+          id: 'P',
+          issue_type: 'epic',
+          dependents: [
+            {
+              id: 'P.9',
+              title: 'Slice edit',
+              status: 'in_progress',
+              priority: 1,
+              assignee: 'dev-a',
+              updated_at: recent,
+              labels: ['wave-1'],
+              children: [
+                { id: 'P.9.10', title: 'Task ten', status: 'open' },
+                { id: 'P.9.2', title: 'Task two', status: 'open' },
+                { id: 'P.9.1', title: 'Task one', status: 'closed' }
+              ]
+            },
+            {
+              id: 'P.10',
+              title: 'Slice query',
+              status: 'open',
+              priority: 1,
+              labels: ['wave-1']
+            },
+            {
+              id: 'P.13',
+              title: 'Integrate wave 1',
+              status: 'open',
+              priority: 1,
+              labels: ['wave-1'],
+              dependencies: [
+                { depends_on_id: 'P.9', type: 'blocks' },
+                { depends_on_id: 'P.10', type: 'blocks' }
+              ]
+            }
+          ]
+        }
+      ]
+    });
+    await view.load();
+    const header = /** @type {HTMLElement} */ (
+      mount.querySelector('tr.wave-group__header[data-wave="wave-1"]')
+    );
+    expect(
+      (header.querySelector('.wave-group__detail')?.textContent || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    ).toBe('1 in progress · 1 ready · gate waits on P.9, P.10');
+    expect(mount.querySelector('.claim-badge')).toBeNull();
+    const toggle = /** @type {HTMLButtonElement} */ (
+      mount.querySelector('tr[data-issue-id="P.9"] .child-toggle')
+    );
+    expect((toggle.textContent || '').replace(/\s+/g, ' ').trim()).toBe('▸ 1/3');
+    expect(mount.querySelectorAll('tr.task-row').length).toBe(0);
+    toggle.click();
+    expect(
+      Array.from(mount.querySelectorAll('tr.task-row')).map((r) =>
+        r.getAttribute('data-issue-id')
+      )
+    ).toEqual(['P.9.1', 'P.9.2', 'P.9.10']);
+    expect(mount.querySelector('tr[data-issue-id="P.10"] .child-toggle')).toBeNull();
+  });
+});
+
+
+describe('views/epics reload', () => {
+  test('load() again (e.g. after closing details) keeps a collapsed first epic collapsed', async () => {
+    document.body.innerHTML = '<div id="m"></div>';
+    const mount = /** @type {HTMLElement} */ (document.getElementById('m'));
+    const stores = new Map();
+    const listeners = new Set();
+    /** @param {string} id */
+    const getStore = (id) => {
+      let s = stores.get(id);
+      if (!s) {
+        s = createSubscriptionIssueStore(id);
+        stores.set(id, s);
+        s.subscribe(() => {
+          for (const fn of Array.from(listeners)) fn();
+        });
+      }
+      return s;
+    };
+    const issueStores = {
+      getStore,
+      /** @param {string} id */
+      snapshotFor: (id) => getStore(id).snapshot().slice(),
+      /** @param {() => void} fn */
+      subscribe(fn) {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      }
+    };
+    getStore('tab:epics').applyPush({
+      type: 'snapshot',
+      id: 'tab:epics',
+      revision: 1,
+      issues: [
+        { id: 'E-1', title: 'First', issue_type: 'epic' },
+        { id: 'E-2', title: 'Second', issue_type: 'epic' }
+      ]
+    });
+    const view = createEpicsView(
+      mount,
+      /** @type {any} */ ({ updateIssue: vi.fn() }),
+      () => {},
+      createSubscriptionStore(async () => {}),
+      /** @type {any} */ (issueStores)
+    );
+    await view.load();
+    const header = () =>
+      /** @type {HTMLElement} */ (
+        mount.querySelector('[data-epic-id="E-1"] .epic-header')
+      );
+    expect(header().getAttribute('aria-expanded')).toBe('true');
+    header().click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(header().getAttribute('aria-expanded')).toBe('false');
+    await view.load();
+    expect(header().getAttribute('aria-expanded')).toBe('false');
   });
 });

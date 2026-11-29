@@ -169,17 +169,17 @@ describe('views/board', () => {
     ).map((el) => el.textContent?.trim());
     expect(blocked_ids).toEqual(['B-1', 'B-2']);
 
-    // Ready: priority asc, then created_at asc for equal priority
+    // Ready: bead id, natural order
     const ready_ids = Array.from(
       mount.querySelectorAll('#ready-col .board-card .mono')
     ).map((el) => el.textContent?.trim());
     expect(ready_ids).toEqual(['R-1', 'R-2', 'R-3']);
 
-    // In progress: priority asc (default), then created_at asc
+    // In progress: bead id, natural order
     const prog_ids = Array.from(
       mount.querySelectorAll('#in-progress-col .board-card .mono')
     ).map((el) => el.textContent?.trim());
-    expect(prog_ids).toEqual(['P-2', 'P-1']);
+    expect(prog_ids).toEqual(['P-1', 'P-2']);
 
     // Closed: closed_at desc
     const closed_ids = Array.from(
@@ -724,3 +724,45 @@ function dropOn(mount, col_id, issue_id) {
   });
   col.dispatchEvent(ev);
 }
+
+describe('views/board epic groups', () => {
+  test('groups each column by epic, epics by id, "No epic" last, cards by id', async () => {
+    document.body.innerHTML = '<div id="m"></div>';
+    const mount = /** @type {HTMLElement} */ (document.getElementById('m'));
+    const issueStores = createTestIssueStores();
+    issueStores.getStore('tab:board:ready').applyPush({
+      type: 'snapshot',
+      id: 'tab:board:ready',
+      revision: 1,
+      issues: [
+        { id: 'misc-1', title: 'loose', issue_type: 'task', priority: 0 },
+        { id: 'P.10', title: 'slice b', issue_type: 'feature', parent: 'P', priority: 0 },
+        { id: 'P', title: 'PRD Epic', issue_type: 'epic', priority: 1 },
+        { id: 'P.9', title: 'slice a', issue_type: 'feature', parent: 'P', priority: 3 },
+        { id: 'A.1', title: 'other', issue_type: 'task', parent: 'A', priority: 2 }
+      ]
+    });
+    const view = createBoardView(mount, null, () => {}, undefined, undefined, issueStores);
+    await view.load();
+    const body = /** @type {HTMLElement} */ (
+      mount.querySelector('#ready-col .board-column__body')
+    );
+    const seq = Array.from(body.children).map((el) =>
+      el.classList.contains('board-group__header')
+        ? `# ${(el.querySelector('.board-group__title')?.textContent || '').trim()} (${(el.querySelector('.board-group__count')?.textContent || '').trim()})`
+        : (el.querySelector('.mono')?.textContent || '').trim()
+    );
+    expect(seq).toEqual([
+      '# A (1)',
+      'A.1',
+      '# PRD Epic (3)',
+      'P',
+      'P.9',
+      'P.10',
+      '# No epic (1)',
+      'misc-1'
+    ]);
+    const first = body.querySelector('.board-card');
+    expect(first?.getAttribute('tabindex')).toBe('0');
+  });
+});

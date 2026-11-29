@@ -5,6 +5,13 @@ Fork of [mantoni/beads-ui](https://github.com/mantoni/beads-ui) 0.12.6 with:
 - **Wave column** in the Issues table: `W0`, `W1`, … from the issue's `wave-N` label.
 - **Wave filter** next to Status and Types (union: W1 + W2 shows both). Clicking a chip toggles it.
 - **Live refresh on Dolt workspaces**: `.beads/` is watched recursively, so `bd update` shows without a reload.
+- **Wave groups** in the Issues table and inside an expanded epic: rows sit under a `W0`, `W1`, … header (then "No wave") with closed/total progress. Click a header to collapse it. In the Epics view, finished waves start collapsed.
+- **What a wave waits on**: each wave header in the Epics view shows ready / in-progress / blocked counts and its integration gate ("gate waits on …", "ready to integrate", "integrated ✓").
+- **Slices expand into tasks** in the Epics view (`▸ done/total`), tasks indented under their slice.
+- **Epic column** in the Issues table and **epic groups on the Board**: every issue shows its top-level epic, resolved on the server from the whole graph.
+- **Dependencies in words**: "Blocked by N" (red while a blocker is open) and "Blocks M", with ids in the tooltip. The issue details split links into Blocked by / Blocks / Parent / Children.
+- **Sync button** in the header: shows "↓ N new from teammates" / "↑ N not pushed" (needs the `dolt` CLI for the counts) and runs `bd sync` (pull + push).
+- **Natural id order** everywhere (`.9` before `.10`), a **wider ID column**, Idaratech logo and theme (GitHub Dark in dark mode).
 
 All changes are on `main`; `upstream` is mantoni/beads-ui.
 

@@ -1,5 +1,6 @@
 // Issue Detail view implementation (lit-html based)
 import { html, render } from 'lit-html';
+import { cmpBeadId } from '../data/sort.js';
 import { parseView } from '../router.js';
 import { issueHashFor } from '../utils/issue-url.js';
 import { debug } from '../utils/logging.js';
@@ -1083,21 +1084,34 @@ export function createDetailView(
   };
 
   /**
+   * One dependency card. `title` picks the link direction for add/remove
+   * ('Dependencies': this issue depends on the item; 'Dependents': the item
+   * depends on this issue); `label` is the heading shown. A read-only card
+   * (parent / children) has no remove buttons and no add field.
+   *
    * @param {'Dependencies'|'Dependents'} title
    * @param {Dependency[]} items
+   * @param {{ label?: string, readonly?: boolean }} [opts]
    */
-  function depsSection(title, items) {
+  function depsSection(title, items, opts = {}) {
     const test_id =
       title === 'Dependencies' ? 'add-dependency' : 'add-dependent';
+    const readonly = opts.readonly === true;
+    if (readonly && (!items || items.length === 0)) {
+      return '';
+    }
     return html`
-      <div class="props-card">
+      <div class="props-card" data-deps=${opts.label || title}>
         <div>
-          <div class="props-card__title">${title}</div>
+          <div class="props-card__title">${opts.label || title}</div>
         </div>
         <ul>
           ${!items || items.length === 0
             ? null
-            : items.map((dep) => {
+            : items
+                .slice()
+                .sort(cmpBeadId)
+                .map((dep) => {
                 const did = dep.id;
                 const href = issueHref(did);
                 return html`<li
@@ -1105,22 +1119,45 @@ export function createDetailView(
                   @click=${() => navigateFn(href)}
                 >
                   ${createTypeBadge(dep.issue_type || '')}
-                  <span class="text-truncate">${dep.title || ''}</span>
-                  <button
-                    aria-label=${`Remove dependency ${did}`}
-                    @click=${makeDepRemoveClick(did, title)}
+                  <span class="text-truncate" title=${did}
+                    >${dep.title || ''}</span
                   >
-                    ×
-                  </button>
+                  ${readonly
+                    ? html`<span class="dep-status muted"
+                        >${dep.status || ''}</span
+                      >`
+                    : html`<button
+                        class="dep-remove"
+                        aria-label=${`Remove dependency ${did}`}
+                        title=${`Remove dependency ${did}`}
+                        @click=${makeDepRemoveClick(did, title)}
+                      >
+                        ×
+                      </button>`}
                 </li>`;
               })}
         </ul>
-        <div class="props-card__footer">
-          <input type="text" placeholder="Issue ID" data-testid=${test_id} />
-          <button @click=${makeDepAddClick(items, title)}>Add</button>
-        </div>
+        ${readonly
+          ? ''
+          : html`<div class="props-card__footer">
+              <input
+                type="text"
+                placeholder="Issue ID"
+                data-testid=${test_id}
+              />
+              <button @click=${makeDepAddClick(items, title)}>Add</button>
+            </div>`}
       </div>
     `;
+  }
+
+  /**
+   * @param {Dependency} d
+   */
+  function isParentChild(d) {
+    return (
+      String(/** @type {any} */ (d).dependency_type || '') === 'parent-child'
+    );
   }
 
   /**
@@ -1586,8 +1623,26 @@ export function createDetailView(
               </div>
               ${dates_block}
               ${labels_block}
-              ${depsSection('Dependencies', issue.dependencies || [])}
-              ${depsSection('Dependents', issue.dependents || [])}
+              ${depsSection(
+                'Dependencies',
+                (issue.dependencies || []).filter((d) => !isParentChild(d)),
+                { label: 'Blocked by' }
+              )}
+              ${depsSection(
+                'Dependents',
+                (issue.dependents || []).filter((d) => !isParentChild(d)),
+                { label: 'Blocks' }
+              )}
+              ${depsSection(
+                'Dependencies',
+                (issue.dependencies || []).filter(isParentChild),
+                { label: 'Parent', readonly: true }
+              )}
+              ${depsSection(
+                'Dependents',
+                (issue.dependents || []).filter(isParentChild),
+                { label: 'Children', readonly: true }
+              )}
             </div>
           </div>
         </div>

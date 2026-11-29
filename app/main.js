@@ -22,6 +22,7 @@ import { createIssueDialog } from './views/issue-dialog.js';
 import { createListView } from './views/list.js';
 import { createTopNav } from './views/nav.js';
 import { createNewIssueDialog } from './views/new-issue-dialog.js';
+import { createSyncStatus } from './views/sync-status.js';
 import { createWorkspacePicker } from './views/workspace-picker.js';
 import { createWsClient } from './ws.js';
 
@@ -108,6 +109,8 @@ export function bootstrap(root_element) {
     const tracked_send = activity.wrapSend((type, payload) =>
       client.send(type, payload)
     );
+    /** @type {ReturnType<typeof createSyncStatus> | null} */
+    let sync_status = null;
     // Subscriptions: wire client events and expose subscribe/unsubscribe helpers
     const subscriptions = createSubscriptionStore(tracked_send);
     // Per-subscription stores (source of truth)
@@ -247,6 +250,7 @@ export function bootstrap(root_element) {
           // Clear and resubscribe if workspace actually changed
           if (result.changed) {
             await clearAndResubscribe();
+            sync_status?.refresh();
             showToast(
               'Switched to ' + getProjectName(workspace_path),
               'success',
@@ -460,6 +464,20 @@ export function bootstrap(root_element) {
     }
     // Load workspaces after WebSocket is connected
     void loadWorkspaces();
+
+    // Dolt remote sync badge + Pull button. Polls with the raw client so the
+    // header spinner only shows for user-started work.
+    const sync_mount = document.getElementById('sync-status');
+    if (sync_mount) {
+      sync_status = createSyncStatus(
+        sync_mount,
+        (type, payload) => client.send(type, payload),
+        {
+          onPulled: () => showToast('Synced with teammates', 'success', 2200)
+        }
+      );
+      sync_status.start();
+    }
 
     // Global New Issue dialog (UI-106) mounted at root so it is always visible
     const new_issue_dialog = createNewIssueDialog(

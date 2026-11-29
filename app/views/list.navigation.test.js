@@ -205,10 +205,10 @@ describe('views/list navigation', () => {
     );
     await view.load();
 
-    // Focus Status select (5th column, after Labels) in first row
+    // Focus Status select (6th column, after Epic and Wave) in first row
     const status_select = /** @type {HTMLSelectElement} */ (
       mount.querySelector(
-        'tbody tr.issue-row:nth-child(1) td:nth-child(5) select'
+        'tbody tr.issue-row:nth-child(1) td:nth-child(6) select'
       )
     );
     status_select.focus();

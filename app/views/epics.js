@@ -1,8 +1,19 @@
 import { html, render } from 'lit-html';
 import { repeat } from 'lit-html/directives/repeat.js';
 import { createListSelectors } from '../data/list-selectors.js';
+import { cmpBeadId } from '../data/sort.js';
+import { buildBlocksIndex } from '../utils/epics.js';
 import { createIssueIdRenderer } from '../utils/issue-id-renderer.js';
+import { groupByWave } from '../utils/labels.js';
+import { waveGate } from '../utils/wave-gates.js';
 import { createIssueRowRenderer } from './issue-row.js';
+import { waveHeaderRow } from './wave-groups.js';
+
+/**
+ * Cells per child row (the shared row renderer adds a Deps cell after
+ * Priority), so wave group rows span the full table width.
+ */
+const CHILD_COLUMNS = 8;
 
 /**
  * @typedef {{ id: string, title?: string, status?: string, priority?: number, issue_type?: string, assignee?: string, created_at?: number, updated_at?: number }} IssueLite
@@ -37,6 +48,30 @@ export function createEpicsView(
   const loading = new Set();
   /** @type {Map<string, () => Promise<void>>} */
   const epic_unsubs = new Map();
+  /**
+   * Wave groups the user opened or closed, keyed `{epic_id}|{wave_key}`.
+   * Groups not in the map use the default: closed when every item is closed.
+   *
+   * @type {Map<string, boolean>}
+   */
+  const wave_open = new Map();
+  /**
+   * Children (slices) whose own children (tasks) are shown.
+   *
+   * @type {Set<string>}
+   */
+  const task_open = new Set();
+  /** Whether the first epic has been auto-expanded already (only once). */
+  let auto_expanded = false;
+  /**
+   * Children of the expanded epics (and their tasks) by id, and the reverse
+   * `blocks` index, rebuilt on each render for the Dependencies column.
+   *
+   * @type {Map<string, any>}
+   */
+  let dep_index = new Map();
+  /** @type {Map<string, string[]>} */
+  let blocks_index = new Map();
   // Centralized selection helpers
   const selectors = issue_stores ? createListSelectors(issue_stores) : null;
 
@@ -62,12 +97,9 @@ export function createEpicsView(
       const had_none = groups.length === 0;
       groups = buildGroupsFromSnapshot();
       doRender();
-      // Auto-expand first epic when transitioning from empty to non-empty
+      // Auto-expand the first epic once, when the list first fills
       if (had_none && groups.length > 0) {
-        const first_id = String(groups[0].epic?.id || '');
-        if (first_id && !expanded.has(first_id)) {
-          void toggle(first_id);
-        }
+        void autoExpandOnce();
       }
     });
   }
@@ -79,14 +111,144 @@ export function createEpicsView(
     requestRender: doRender,
     getSelectedId: () => null,
     row_class: 'epic-row',
-    show_wave: true
+    show_wave: true,
+    depLookup: {
+      statusOf: (id) => dep_index.get(id)?.status,
+      dependentsOf: (id) => blocks_index.get(id) || []
+    },
+    children: {
+      isOpen: (id) => task_open.has(id),
+      toggle: (id) => {
+        if (task_open.has(id)) {
+          task_open.delete(id);
+        } else {
+          task_open.add(id);
+        }
+        doRender();
+      }
+    }
   });
+
+  // Tasks under an expanded slice: same row, indented, no further nesting
+  const renderTaskRow = createIssueRowRenderer({
+    navigate: (id) => goto_issue(id),
+    onUpdate: updateInline,
+    requestRender: doRender,
+    getSelectedId: () => null,
+    row_class: 'epic-row task-row',
+    show_wave: true,
+    depLookup: {
+      statusOf: (id) => dep_index.get(id)?.status,
+      dependentsOf: (id) => blocks_index.get(id) || []
+    }
+  });
+
+  /**
+   * Rows for a list of children, each followed by its tasks when expanded.
+   *
+   * @param {any[]} items
+   */
+  function rowsWithTasks(items) {
+    /** @type {Array<{ key: string, issue: any, task: boolean }>} */
+    const rows = [];
+    for (const it of items) {
+      rows.push({ key: String(it.id), issue: it, task: false });
+      const kids = Array.isArray(it.children) ? it.children : [];
+      if (task_open.has(String(it.id))) {
+        // bd returns children newest first; show them in bead id order
+        for (const k of kids.slice().sort(cmpBeadId)) {
+          rows.push({ key: `${it.id}>${k.id}`, issue: k, task: true });
+        }
+      }
+    }
+    return repeat(
+      rows,
+      (r) => r.key,
+      (r) => (r.task ? renderTaskRow(r.issue) : renderRow(r.issue))
+    );
+  }
+
+  /**
+   * Summary for a wave header: ready / in progress / blocked counts and the
+   * integration gate. Tooltips name the issues.
+   *
+   * @param {import('../utils/labels.js').WaveGroup<any>} w
+   * @param {Map<string, any>} by_id
+   */
+  function gateDetail(w, by_id) {
+    const g = waveGate(w.items, by_id);
+    /** @type {import('lit-html').TemplateResult[]} */
+    const parts = [];
+    /** @param {any[]} list */
+    const ids = (list) => list.map((i) => i.id).join(', ');
+    if (g.in_progress.length > 0) {
+      parts.push(
+        html`<span
+          class="gate-part gate-part--progress"
+          title=${ids(g.in_progress)}
+          >${g.in_progress.length} in progress</span
+        >`
+      );
+    }
+    if (g.ready.length > 0) {
+      parts.push(
+        html`<span class="gate-part gate-part--ready" title=${ids(g.ready)}
+          >${g.ready.length} ready</span
+        >`
+      );
+    }
+    if (g.blocked.length > 0) {
+      const tip = g.blocked
+        .map(
+          (b) =>
+            `${b.issue.id} waits on ${b.blockers.length ? ids(b.blockers) : '(status blocked)'}`
+        )
+        .join('\n');
+      parts.push(
+        html`<span class="gate-part gate-part--blocked" title=${tip}
+          >${g.blocked.length} blocked</span
+        >`
+      );
+    }
+    if (g.gate) {
+      const gid = g.gate.issue.id;
+      if (g.gate.closed) {
+        parts.push(
+          html`<span class="gate-part gate-part--done" title=${gid}
+            >integrated ✓</span
+          >`
+        );
+      } else if (g.gate.blockers.length > 0) {
+        parts.push(
+          html`<span
+            class="gate-part gate-part--gate"
+            title="${gid} waits on ${ids(g.gate.blockers)}"
+            >gate waits on ${ids(g.gate.blockers)}</span
+          >`
+        );
+      } else {
+        parts.push(
+          html`<span class="gate-part gate-part--ready" title=${gid}
+            >ready to integrate</span
+          >`
+        );
+      }
+    }
+    if (parts.length === 0) {
+      return '';
+    }
+    return html`${parts.map((p, i) =>
+      i ? html`<span class="muted"> · </span>${p}` : p
+    )}`;
+  }
 
   function doRender() {
     render(template(), mount_element);
   }
 
   function template() {
+    dep_index = new Map();
+    blocks_index = new Map();
     if (!groups.length) {
       return html`<div class="panel__header muted">No epics found.</div>`;
     }
@@ -141,13 +303,14 @@ export function createEpicsView(
                   ? html`<div class="muted">No issues found</div>`
                   : html`<table class="table">
                       <colgroup>
-                        <col style="width: 100px" />
+                        <col style="width: 190px" />
                         <col style="width: 120px" />
                         <col />
                         <col style="width: 70px" />
                         <col style="width: 120px" />
                         <col style="width: 160px" />
                         <col style="width: 130px" />
+                        <col style="width: 170px" />
                       </colgroup>
                       <thead>
                         <tr>
@@ -158,16 +321,76 @@ export function createEpicsView(
                           <th>Status</th>
                           <th>Assignee</th>
                           <th>Priority</th>
+                          <th>Dependencies</th>
                         </tr>
                       </thead>
-                      <tbody>
-                        ${repeat(list, (it) => it.id, renderRow)}
-                      </tbody>
+                      ${childrenBody(id, list)}
                     </table>`}
             </div>`
           : null}
       </div>
     `;
+  }
+
+  /**
+   * Children rows: one tbody per wave when any child has a wave label,
+   * otherwise a single flat tbody.
+   *
+   * @param {string} epic_id
+   * @param {any[]} list
+   */
+  function childrenBody(epic_id, list) {
+    /** @type {any[]} */
+    const all = [];
+    for (const it of list) {
+      all.push(it);
+      for (const k of Array.isArray(it.children) ? it.children : []) {
+        all.push(k);
+      }
+    }
+    for (const it of all) {
+      dep_index.set(String(it.id), it);
+    }
+    for (const [target, ids] of buildBlocksIndex(all)) {
+      blocks_index.set(target, [...(blocks_index.get(target) || []), ...ids]);
+    }
+    const waves = groupByWave(list);
+    if (waves.length === 0) {
+      return html`<tbody>
+        ${rowsWithTasks(list)}
+      </tbody>`;
+    }
+    /** @type {Map<string, any>} */
+    const by_id = new Map(list.map((it) => [String(it.id), it]));
+    return html`${repeat(
+      waves,
+      (w) => w.key,
+      (w) => waveGroupBody(epic_id, w, by_id)
+    )}`;
+  }
+
+  /**
+   * @param {string} epic_id
+   * @param {import('../utils/labels.js').WaveGroup<any>} w
+   * @param {Map<string, any>} by_id
+   */
+  function waveGroupBody(epic_id, w, by_id) {
+    const state_key = `${epic_id}|${w.key}`;
+    const stored = wave_open.get(state_key);
+    const is_open = stored === undefined ? w.closed < w.total : stored;
+    const toggleWave = () => {
+      wave_open.set(state_key, !is_open);
+      doRender();
+    };
+    return html`<tbody class="wave-group" data-wave=${w.key || 'none'}>
+      ${waveHeaderRow(w, {
+        is_open,
+        columns: CHILD_COLUMNS,
+        onToggle: toggleWave,
+        detail: gateDetail(w, by_id)
+      })}
+      ${is_open ? rowsWithTasks(w.items) : null}
+    </tbody>`;
   }
 
   /**
@@ -242,6 +465,26 @@ export function createEpicsView(
     doRender();
   }
 
+  /**
+   * Expand the first epic the first time epics are shown, and never again,
+   * so returning to the view keeps what the user opened or closed.
+   */
+  async function autoExpandOnce() {
+    if (auto_expanded || groups.length === 0) {
+      return;
+    }
+    auto_expanded = true;
+    try {
+      const first_id = String(groups[0].epic?.id || '');
+      if (first_id && !expanded.has(first_id)) {
+        // This will render and load children lazily
+        await toggle(first_id);
+      }
+    } catch {
+      // ignore auto-expand failures
+    }
+  }
+
   /** Build groups from the current `tab:epics` snapshot. */
   function buildGroupsFromSnapshot() {
     /** @type {IssueLite[]} */
@@ -289,18 +532,10 @@ export function createEpicsView(
     async load() {
       groups = buildGroupsFromSnapshot();
       doRender();
-      // Auto-expand first epic on screen
-      try {
-        if (groups.length > 0) {
-          const first_id = String(groups[0].epic?.id || '');
-          if (first_id && !expanded.has(first_id)) {
-            // This will render and load children lazily
-            await toggle(first_id);
-          }
-        }
-      } catch {
-        // ignore auto-expand failures
-      }
+      // load() runs again whenever the route comes back to Epics (e.g. after
+      // closing an issue's details): keep the user's expand/collapse choices
+      // and only expand the first epic on the very first load.
+      await autoExpandOnce();
     }
   };
 }

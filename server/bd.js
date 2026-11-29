@@ -219,6 +219,20 @@ function withBdRunQueue(operation, priority = 'interactive') {
   });
 }
 
+/**
+ * Run a non-bd operation (e.g. the `dolt` CLI against the same database) in
+ * the bd queue, so it never overlaps a bd invocation. The operation must not
+ * call runBd itself: the queue is busy while it runs.
+ *
+ * @template T
+ * @param {() => Promise<T>} operation
+ * @param {BdPriority} [priority]
+ * @returns {Promise<T>}
+ */
+export function runExclusive(operation, priority = 'interactive') {
+  return withBdRunQueue(operation, priority);
+}
+
 /** Drain queued bd operations one at a time. */
 async function pumpBdQueue() {
   if (bd_queue_running) {

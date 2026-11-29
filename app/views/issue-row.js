@@ -14,7 +14,7 @@ import {
 } from '../utils/status.js';
 
 /**
- * @typedef {{ id: string, title?: string, status?: string, priority?: number, issue_type?: string, assignee?: string, labels?: string[], dependency_count?: number, dependent_count?: number }} IssueRowData
+ * @typedef {{ id: string, title?: string, status?: string, priority?: number, issue_type?: string, assignee?: string, labels?: string[], dependency_count?: number, dependent_count?: number, started_at?: string, updated_at?: string, heartbeat_at?: string, lease_expires_at?: string, children?: Array<{ id: string, status?: string }> }} IssueRowData
  */
 
 /**
@@ -28,7 +28,10 @@ import {
  *   getSelectedId?: () => string | null,
  *   row_class?: string,
  *   show_wave?: boolean,
- *   onWaveClick?: (label: string) => void
+ *   onWaveClick?: (label: string) => void,
+ *   children?: { isOpen: (id: string) => boolean, toggle: (id: string) => void },
+ *   epicOf?: (it: IssueRowData) => { id: string, title: string } | null,
+ *   depLookup?: { statusOf: (id: string) => string | undefined, dependentsOf: (id: string) => string[] }
  * }} options
  * @returns {(it: IssueRowData) => import('lit-html').TemplateResult<1>}
  */
@@ -40,6 +43,116 @@ export function createIssueRowRenderer(options) {
   const row_class = options.row_class || 'issue-row';
   const show_wave = options.show_wave === true;
   const on_wave_click = options.onWaveClick;
+  const children_opts = options.children;
+  const epic_of = options.epicOf;
+  const dep_lookup = options.depLookup;
+
+  /**
+   * Dependencies cell in words: "Blocked by N" (issues this one waits on via
+   * `blocks` links) and "Blocks M" (issues waiting on this one). Parent/child
+   * links are not counted, as in bd's counts. "Blocked by" is red only while
+   * a blocker is still open; tooltips list the ids and their status.
+   *
+   * @param {IssueRowData} it
+   */
+  function depsCell(it) {
+    const deps = Array.isArray(/** @type {any} */ (it).dependencies)
+      ? /** @type {any[]} */ (/** @type {any} */ (it).dependencies)
+      : null;
+    const blockers = deps
+      ? deps
+          .filter((d) => String(d?.type || d?.dependency_type || '') === 'blocks')
+          .map((d) => String(d.depends_on_id))
+      : [];
+    const blocked_n = deps ? blockers.length : it.dependency_count || 0;
+    const blocks_n = it.dependent_count || 0;
+    if (blocked_n === 0 && blocks_n === 0) {
+      return '';
+    }
+    const statusOf = (/** @type {string} */ id) =>
+      dep_lookup ? dep_lookup.statusOf(id) : undefined;
+    const open_blockers = blockers.filter((id) => {
+      const s = statusOf(id);
+      return s !== undefined && s !== 'closed';
+    });
+    const blocked_title = blockers.length
+      ? `Blocked by:\n${blockers
+          .map((id) => `${id}${statusOf(id) ? ` (${statusOf(id)})` : ''}`)
+          .join('\n')}`
+      : `Blocked by ${blocked_n} ${blocked_n === 1 ? 'issue' : 'issues'}`;
+    const waiting = dep_lookup ? dep_lookup.dependentsOf(it.id) : [];
+    const blocks_title = waiting.length
+      ? `Blocks:\n${waiting.join('\n')}`
+      : `Blocks ${blocks_n} ${blocks_n === 1 ? 'issue' : 'issues'}`;
+    return html`<span class="deps-indicator">
+      ${blocked_n > 0
+        ? html`<span
+            class="dep-blocked ${open_blockers.length > 0
+              ? 'is-open'
+              : blockers.length > 0 && dep_lookup
+                ? 'is-done'
+                : ''}"
+            title=${blocked_title}
+            >Blocked by ${blocked_n}</span
+          >`
+        : ''}
+      ${blocks_n > 0
+        ? html`<span class="dep-blocks" title=${blocks_title}
+            >Blocks ${blocks_n}</span
+          >`
+        : ''}
+    </span>`;
+  }
+
+  /**
+   * Epic cell (Issues list): the epic's title, full id + title in the tooltip.
+   *
+   * @param {IssueRowData} it
+   */
+  function epicCell(it) {
+    const epic = epic_of ? epic_of(it) : null;
+    return html`<td
+      role="gridcell"
+      class="epic-col text-truncate"
+      title=${epic ? `${epic.id} · ${epic.title}` : ''}
+    >
+      ${epic ? epic.title : ''}
+    </td>`;
+  }
+
+  /**
+   * Expand toggle with task progress for an issue that has children (a slice
+   * with tasks). Only rendered when the view passes `children`.
+   *
+   * @param {IssueRowData} it
+   */
+  function childToggle(it) {
+    const kids = Array.isArray(it.children) ? it.children : [];
+    if (!children_opts || kids.length === 0) {
+      return '';
+    }
+    const open = children_opts.isOpen(it.id);
+    const closed = kids.filter((k) => String(k.status || '') === 'closed')
+      .length;
+    return html`<button
+      type="button"
+      class="child-toggle ${closed === kids.length ? 'is-done' : ''}"
+      aria-expanded=${open}
+      title="${open ? 'Hide' : 'Show'} ${kids.length} ${kids.length === 1
+        ? 'task'
+        : 'tasks'}"
+      @click=${
+        /** @param {MouseEvent} e */ (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          children_opts.toggle(it.id);
+        }
+      }
+    >
+      ${open ? '▾' : '▸'} ${closed}/${kids.length}
+    </button>`;
+  }
+
 
   /**
    * Wave cell: one chip per `wave-N` label, shown as `W{N}`. With a click
@@ -194,7 +307,9 @@ export function createIssueRowRenderer(options) {
       data-issue-id=${it.id}
       @click=${makeRowClick(it.id)}
     >
-      <td role="gridcell" class="mono">${createIssueIdRenderer(it.id)}</td>
+      <td role="gridcell" class="mono id-col" title=${it.id}>
+        ${createIssueIdRenderer(it.id)}
+      </td>
       <td role="gridcell">
         <select
           class="badge-select badge--type type-badge--${cur_type || 'neutral'}"
@@ -209,8 +324,10 @@ export function createIssueRowRenderer(options) {
           )}
         </select>
       </td>
-      <td role="gridcell">${editableText(it.id, 'title', it.title || '')}</td>
-      ${show_wave ? waveCell(it) : ''}
+      <td role="gridcell" class="title-col">
+        ${childToggle(it)}${editableText(it.id, 'title', it.title || '')}
+      </td>
+      ${epic_of ? epicCell(it) : ''} ${show_wave ? waveCell(it) : ''}
       <td role="gridcell">
         <select
           class="badge-select badge--status is-${cur_status}"
@@ -232,7 +349,7 @@ export function createIssueRowRenderer(options) {
           )}
         </select>
       </td>
-      <td role="gridcell">
+      <td role="gridcell" class="assignee-col">
         ${editableText(it.id, 'assignee', it.assignee || '', 'Unassigned')}
       </td>
       <td role="gridcell">
@@ -252,31 +369,7 @@ export function createIssueRowRenderer(options) {
           )}
         </select>
       </td>
-      <td role="gridcell" class="deps-col">
-        ${(it.dependency_count || 0) > 0 || (it.dependent_count || 0) > 0
-          ? html`<span class="deps-indicator"
-              >${(it.dependency_count || 0) > 0
-                ? html`<span
-                    class="dep-count"
-                    title="${it.dependency_count} ${(it.dependency_count ||
-                      0) === 1
-                      ? 'dependency'
-                      : 'dependencies'}"
-                    >→${it.dependency_count}</span
-                  >`
-                : ''}${(it.dependent_count || 0) > 0
-                ? html`<span
-                    class="dependent-count"
-                    title="${it.dependent_count} ${(it.dependent_count || 0) ===
-                    1
-                      ? 'dependent'
-                      : 'dependents'}"
-                    >←${it.dependent_count}</span
-                  >`
-                : ''}</span
-            >`
-          : ''}
-      </td>
+      <td role="gridcell" class="deps-col">${depsCell(it)}</td>
     </tr>`;
   }
 

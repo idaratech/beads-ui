@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { runBdJson } from './bd.js';
 import {
   fetchListForSubscription,
+  invalidateGraphRows,
   mapSubscriptionToBdArgs
 } from './list-adapters.js';
 
@@ -10,6 +11,7 @@ vi.mock('./bd.js', () => ({ runBdJson: vi.fn() }));
 describe('list adapters for subscription types', () => {
   beforeEach(() => {
     /** @type {import('vitest').Mock} */ (runBdJson).mockReset();
+    invalidateGraphRows();
   });
 
   test('mapSubscriptionToBdArgs returns args for all-issues', () => {
@@ -214,7 +216,7 @@ describe('list adapters for subscription types', () => {
     }
   });
 
-  test('issue-detail copies labels from bd list --parent onto parent-child dependents', async () => {
+  test('issue-detail fills labels, dependencies, claim times and tasks onto parent-child dependents', async () => {
     /** @type {import('vitest').Mock} */ (runBdJson)
       .mockResolvedValueOnce({
         code: 0,
@@ -229,7 +231,19 @@ describe('list adapters for subscription types', () => {
       })
       .mockResolvedValueOnce({
         code: 0,
-        stdoutJson: [{ id: 'EP-1.1', labels: ['wave-1', 'prd-206'] }]
+        stdoutJson: [
+          { id: 'EP-1', title: 'Epic' },
+          {
+            id: 'EP-1.1',
+            parent: 'EP-1',
+            labels: ['wave-1', 'prd-206'],
+            dependencies: [{ depends_on_id: 'EP-1.0', type: 'blocks' }],
+            started_at: '2026-11-29T08:00:00Z',
+            lease_expires_at: '2026-11-29T08:05:00Z'
+          },
+          { id: 'EP-1.1.1', parent: 'EP-1.1', title: 'Task', status: 'closed', notes: 'dropped' },
+          { id: 'X-9', labels: ['other'] }
+        ]
       });
     const res = await fetchListForSubscription({
       type: 'issue-detail',
@@ -239,12 +253,46 @@ describe('list adapters for subscription types', () => {
     if (!res.ok) return;
     expect(runBdJson).toHaveBeenNthCalledWith(
       2,
-      ['list', '--json', '--tree=false', '--limit', '0', '--all', '--parent', 'EP-1'],
+      ['list', '--json', '--tree=false', '--limit', '0', '--all'],
       expect.anything()
     );
     const deps = /** @type {any} */ (res.items[0]).dependents;
     expect(deps[0].labels).toEqual(['wave-1', 'prd-206']);
+    expect(deps[0].dependencies).toEqual([{ depends_on_id: 'EP-1.0', type: 'blocks' }]);
+    expect(deps[0].started_at).toBe('2026-11-29T08:00:00Z');
+    expect(deps[0].lease_expires_at).toBe('2026-11-29T08:05:00Z');
+    expect(deps[0].children).toEqual([
+      { id: 'EP-1.1.1', title: 'Task', status: 'closed' }
+    ]);
     expect(deps[1].labels).toBeUndefined();
+    expect(deps[1].children).toBeUndefined();
+  });
+
+  test('list items get their epic from the whole graph, even when the list lacks it', async () => {
+    /** @type {import('vitest').Mock} */ (runBdJson)
+      .mockResolvedValueOnce({
+        code: 0,
+        stdoutJson: [
+          { id: 'P.11.2', title: 'Task', status: 'closed', parent: 'P.11' },
+          { id: 'X-1', title: 'Loose', status: 'closed' }
+        ]
+      })
+      .mockResolvedValueOnce({
+        code: 0,
+        stdoutJson: [
+          { id: 'P', title: 'Feature AB', issue_type: 'epic' },
+          { id: 'P.11', title: 'Slice', parent: 'P' },
+          { id: 'P.11.2', title: 'Task', parent: 'P.11' },
+          { id: 'X-1', title: 'Loose' }
+        ]
+      });
+    const res = await fetchListForSubscription({ type: 'closed-issues' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const [task, loose] = /** @type {any[]} */ (res.items);
+    expect(task.epic_id).toBe('P');
+    expect(task.epic_title).toBe('Feature AB');
+    expect(loose.epic_id).toBeUndefined();
   });
 
   test('issue-detail keeps dependents when the label lookup fails', async () => {
