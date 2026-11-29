@@ -9,11 +9,21 @@
   <body>
     <header class="app-header">
       <div class="header-left">
-        <h1 class="app-title">Beads</h1>
+        <h1 class="app-title">
+          <img
+            class="app-logo"
+            src="./assets/idaratech-logo.svg"
+            alt="Idaratech"
+            width="71"
+            height="24"
+          />
+          <span class="app-title__text">Beads</span>
+        </h1>
         <div id="workspace-picker" class="header-workspace"></div>
         <nav id="top-nav" class="header-nav" aria-label="Primary"></nav>
       </div>
       <div class="header-actions">
+        <div id="sync-status" class="header-sync"></div>
         <div
           id="header-loading"
           class="header-loading"

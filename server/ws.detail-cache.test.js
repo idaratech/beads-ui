@@ -14,6 +14,7 @@ vi.mock('./bd.js', () => ({
 }));
 
 vi.mock('./list-adapters.js', () => ({
+  invalidateGraphRows: vi.fn(),
   fetchListForSubscription: vi.fn()
 }));
 

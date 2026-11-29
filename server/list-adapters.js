@@ -227,7 +227,9 @@ export async function fetchListForSubscription(spec, options = {}) {
 
     const items = normalizeIssueList(raw);
     if (String(spec.type) === 'issue-detail') {
-      await attachDependentLabels(items, options);
+      await attachDependentDetails(items, options);
+    } else if (String(spec.type) !== 'epics') {
+      await attachEpicInfo(items, options);
     }
     return { ok: true, items };
   } catch (err) {
@@ -243,17 +245,136 @@ export async function fetchListForSubscription(spec, options = {}) {
   }
 }
 
+/** Fields copied from `bd list` rows onto dependents when bd show omits them. */
+const ENRICH_FIELDS = [
+  // bd 1.3.4's `show --include-dependents` omits these
+  'assignee',
+  'dependency_count',
+  'dependent_count',
+  'labels',
+  'dependencies',
+  'started_at',
+  'updated_at',
+  'closed_at',
+  'lease_expires_at',
+  'heartbeat_at'
+];
+
+/** Fields kept for a child's own children (a slice's tasks). */
+const CHILD_FIELDS = [
+  'id',
+  'title',
+  'status',
+  'priority',
+  'issue_type',
+  ...ENRICH_FIELDS
+];
+
+/** How long one `bd list --all` result may be reused across epic details. */
+const GRAPH_ROWS_TTL_MS = 5000;
+
+/** @type {{ cwd: string, at: number, rows: Promise<any[] | null> } | null} */
+let GRAPH_ROWS = null;
+
 /**
- * `bd show --include-dependents` lists an epic's children without their
- * labels. Fetch the children once with `bd list --parent` (which carries
- * labels) and copy the labels onto the matching dependents, so the epics
- * view can show them. Best effort: a failure leaves the dependents as they
- * were.
+ * Forget the shared `bd list --all` result. Called whenever a refresh batch
+ * starts (and so after every mutation), so a batch never sees older data.
+ */
+export function invalidateGraphRows() {
+  GRAPH_ROWS = null;
+}
+
+/**
+ * Every issue (`bd list --all`), shared by the epic details refreshed in one
+ * batch instead of one bd call per expanded epic.
+ *
+ * @param {{ cwd?: string, priority?: 'interactive' | 'background' }} options
+ * @returns {Promise<any[] | null>}
+ */
+function fetchGraphRows(options) {
+  const cwd = options.cwd || process.cwd();
+  const now = Date.now();
+  if (
+    GRAPH_ROWS &&
+    GRAPH_ROWS.cwd === cwd &&
+    now - GRAPH_ROWS.at < GRAPH_ROWS_TTL_MS
+  ) {
+    return GRAPH_ROWS.rows;
+  }
+  const rows = runBdJson(
+    ['list', '--json', '--tree=false', '--limit', '0', '--all'],
+    { cwd: options.cwd, priority: options.priority }
+  ).then((res) => {
+    if (!res || res.code !== 0 || !Array.isArray(res.stdoutJson)) {
+      if (GRAPH_ROWS && GRAPH_ROWS.rows === rows) {
+        GRAPH_ROWS = null;
+      }
+      return null;
+    }
+    return res.stdoutJson.filter((r) => r && typeof r === 'object');
+  });
+  GRAPH_ROWS = { cwd, at: now, rows };
+  return rows;
+}
+
+/**
+ * Give every list item the epic it belongs to (`epic_id`, `epic_title`),
+ * worked out from the whole graph: walk `parent` links up to the top-most
+ * ancestor. The list itself may not contain the epic (a status filter, or a
+ * closed epic), so the client could only guess from what it has loaded.
+ * Epics and issues without a parent get nothing. Best effort: on a failure
+ * the items are returned unchanged.
  *
  * @param {Array<Record<string, unknown>>} items
  * @param {{ cwd?: string, priority?: 'interactive' | 'background' }} options
  */
-async function attachDependentLabels(items, options) {
+async function attachEpicInfo(items, options) {
+  if (!items.some((it) => typeof it.parent === 'string' && it.parent)) {
+    return;
+  }
+  try {
+    const rows = await fetchGraphRows(options);
+    if (!rows) {
+      return;
+    }
+    /** @type {Map<string, any>} */
+    const by_id = new Map(rows.map((r) => [String(r.id), r]));
+    for (const it of items) {
+      let cur = /** @type {any} */ (it);
+      /** @type {Set<string>} */
+      const seen = new Set([String(cur.id)]);
+      while (typeof cur.parent === 'string' && cur.parent) {
+        const parent = by_id.get(cur.parent);
+        if (!parent || seen.has(String(parent.id))) {
+          break;
+        }
+        seen.add(String(parent.id));
+        cur = parent;
+      }
+      if (cur !== it) {
+        it.epic_id = String(cur.id);
+        it.epic_title = String(cur.title || cur.id);
+      }
+    }
+  } catch (err) {
+    log('epic enrichment failed: %o', err);
+  }
+}
+
+/**
+ * `bd show --include-dependents` lists an epic's children without their
+ * labels, dependencies, claim times or their own children. Fetch the graph
+ * once with `bd list --all` and fill these in on every parent-child
+ * dependent, and give each one a `children` array (a slice's tasks), so the
+ * epics view can group by wave, expand slices into tasks and work out what a
+ * wave waits on. Best effort: a failure leaves the dependents as they were.
+ *
+ * @param {Array<Record<string, unknown>>} items
+ * @param {{ cwd?: string, priority?: 'interactive' | 'background' }} options
+ */
+async function attachDependentDetails(items, options) {
+  /** @type {any[] | null} */
+  let rows = null;
   for (const item of items) {
     const dependents = Array.isArray(item.dependents) ? item.dependents : [];
     const children = dependents.filter(
@@ -266,37 +387,48 @@ async function attachDependentLabels(items, options) {
       continue;
     }
     try {
-      const res = await runBdJson(
-        [
-          'list',
-          '--json',
-          '--tree=false',
-          '--limit',
-          '0',
-          '--all',
-          '--parent',
-          String(item.id)
-        ],
-        { cwd: options.cwd, priority: options.priority }
-      );
-      if (!res || res.code !== 0 || !Array.isArray(res.stdoutJson)) {
-        continue;
+      if (rows === null) {
+        rows = await fetchGraphRows(options);
+        if (rows === null) {
+          return;
+        }
       }
-      /** @type {Map<string, string[]>} */
-      const labels_by_id = new Map();
-      for (const row of res.stdoutJson) {
-        if (row && typeof row === 'object' && Array.isArray(row.labels)) {
-          labels_by_id.set(String(row.id), row.labels);
+      /** @type {Map<string, any>} */
+      const by_id = new Map();
+      /** @type {Map<string, any[]>} */
+      const by_parent = new Map();
+      for (const row of /** @type {any[]} */ (rows)) {
+        by_id.set(String(row.id), row);
+        if (typeof row.parent === 'string' && row.parent) {
+          const list = by_parent.get(row.parent) || [];
+          list.push(row);
+          by_parent.set(row.parent, list);
         }
       }
       for (const child of children) {
-        const labels = labels_by_id.get(String(/** @type {any} */ (child).id));
-        if (labels && !Array.isArray(/** @type {any} */ (child).labels)) {
-          /** @type {any} */ (child).labels = labels;
+        const c = /** @type {any} */ (child);
+        const row = by_id.get(String(c.id));
+        if (row) {
+          for (const f of ENRICH_FIELDS) {
+            if (c[f] === undefined && row[f] !== undefined) {
+              c[f] = row[f];
+            }
+          }
         }
+        const grand = by_parent.get(String(c.id)) || [];
+        c.children = grand.map((g) => {
+          /** @type {Record<string, unknown>} */
+          const lite = {};
+          for (const f of CHILD_FIELDS) {
+            if (g[f] !== undefined) {
+              lite[f] = g[f];
+            }
+          }
+          return lite;
+        });
       }
     } catch (err) {
-      log('label enrichment failed for %s: %o', item.id, err);
+      log('dependent enrichment failed for %s: %o', item.id, err);
     }
   }
 }

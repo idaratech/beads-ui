@@ -205,7 +205,7 @@ describe('list-selectors', () => {
     expect(closed).toEqual(['C2', 'C1', 'C3']);
   });
 
-  test('selectEpicChildren uses detail:{id} dependents and list sorting (priority→created asc)', async () => {
+  test('selectEpicChildren uses detail:{id} dependents sorted by bead id (natural order)', async () => {
     const { issueStores, selectors } = setup();
     issueStores.getStore('detail:42').applyPush({
       type: 'snapshot',
@@ -235,7 +235,7 @@ describe('list-selectors', () => {
       ]
     });
     const out = selectors.selectEpicChildren('42').map((x) => x.id);
-    expect(out).toEqual(['E2', 'E1']);
+    expect(out).toEqual(['E1', 'E2']);
   });
 
   test('selectBoardColumnUnion merges sources, dedupes by id and sorts', async () => {
@@ -289,8 +289,8 @@ describe('list-selectors', () => {
         'blocked'
       )
       .map((x) => x.id);
-    // Deduped (BOTH appears once) and sorted priority asc → created asc
-    expect(ids).toEqual(['BOTH', 'S1', 'D1']);
+    // Deduped (BOTH appears once) and sorted by bead id (natural order)
+    expect(ids).toEqual(['BOTH', 'D1', 'S1']);
   });
 
   test('selectBoardColumnUnion returns empty for unknown client ids', async () => {

@@ -14,10 +14,14 @@ import {
 } from '../app/protocol.js';
 import { getGitUserName, runBd, runBdJson } from './bd.js';
 import { resolveWorkspaceDatabase } from './db.js';
-import { fetchListForSubscription } from './list-adapters.js';
+import {
+  fetchListForSubscription,
+  invalidateGraphRows
+} from './list-adapters.js';
 import { debug } from './logging.js';
 import { getAvailableWorkspaces } from './registry-watcher.js';
 import { keyOf, registry } from './subscriptions.js';
+import { getSyncStatus, runSync } from './sync.js';
 import { validateSubscribeListPayload } from './validators.js';
 
 const log = debug('ws');
@@ -234,6 +238,7 @@ let DB_WATCHER = null;
 function clearDetailCaches() {
   ISSUE_DETAIL_CACHE.clear();
   COMMENTS_CACHE.clear();
+  invalidateGraphRows();
   DETAIL_CACHE_GENERATION += 1;
 }
 
@@ -1475,6 +1480,40 @@ export async function handleMessage(ws, data) {
   }
 
   // list-workspaces: returns all available workspaces from the registry
+  // sync-status: payload { fetch?: boolean, force?: boolean }
+  // Local vs Dolt remote: commits not pushed (ahead) and teammates' commits
+  // not pulled (behind). `fetch` refreshes the remote-tracking branch first.
+  if (req.type === 'sync-status') {
+    const { fetch, force } = /** @type {any} */ (req.payload || {});
+    try {
+      const status = await getSyncStatus(bd_options, {
+        fetch: fetch === true,
+        force: force === true
+      });
+      ws.send(JSON.stringify(makeOk(req, status)));
+    } catch (err) {
+      ws.send(JSON.stringify(makeError(req, 'sync_error', String(err))));
+    }
+    return;
+  }
+
+  // sync-now: run `bd sync` (pull, conflict check, push) and return the
+  // status straight away; every open list is refreshed afterwards in the
+  // background and pushed to the clients, so the button does not wait for
+  // those bd calls.
+  if (req.type === 'sync-now') {
+    const res = await runSync(bd_options);
+    if (!res.ok) {
+      ws.send(JSON.stringify(makeError(req, 'bd_error', res.error)));
+      return;
+    }
+    ws.send(JSON.stringify(makeOk(req, res.status)));
+    void refreshAllActiveListSubscriptions().catch((err) => {
+      log('post-pull refresh failed: %o', err);
+    });
+    return;
+  }
+
   if (req.type === 'list-workspaces') {
     log('list-workspaces');
     const workspaces = getAvailableWorkspaces();

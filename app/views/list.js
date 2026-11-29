@@ -5,11 +5,13 @@
 import { html, render } from 'lit-html';
 import { repeat } from 'lit-html/directives/repeat.js';
 import { createListSelectors } from '../data/list-selectors.js';
-import { cmpClosedDesc } from '../data/sort.js';
+import { cmpBeadId, cmpClosedDesc } from '../data/sort.js';
+import { buildBlocksIndex, epicIdOf, epicTitleOf } from '../utils/epics.js';
 import { ISSUE_TYPES, typeLabel } from '../utils/issue-type.js';
 import { issueHashFor } from '../utils/issue-url.js';
 import {
   collectWaves,
+  groupByWave,
   normalizeLabelFilters,
   waveText
 } from '../utils/labels.js';
@@ -21,6 +23,10 @@ import {
   statusLabel
 } from '../utils/status.js';
 import { createIssueRowRenderer } from './issue-row.js';
+import { waveHeaderRow } from './wave-groups.js';
+
+/** Cells per issue row, so wave header rows span the whole table. */
+const LIST_COLUMNS = 9;
 
 // List view implementation; requires a transport send function.
 
@@ -67,6 +73,18 @@ export function createListView(
   let search_text = '';
   /** @type {Issue[]} */
   let issues_cache = [];
+  /**
+   * Loaded issues by id, rebuilt on each render, for the Epic column.
+   *
+   * @type {Map<string, any>}
+   */
+  let epic_index = new Map();
+  /**
+   * Issue id → ids of loaded issues it blocks, rebuilt on each render.
+   *
+   * @type {Map<string, string[]>}
+   */
+  let blocks_index = new Map();
   /** @type {string[]} */
   let type_filters = [];
   /** @type {string[]} */
@@ -78,6 +96,13 @@ export function createListView(
   let status_dropdown_open = false;
   let type_dropdown_open = false;
   let label_dropdown_open = false;
+  /**
+   * Wave groups the user collapsed (false) or reopened (true), keyed by wave
+   * label (`''` for "No wave"). Groups start open.
+   *
+   * @type {Map<string, boolean>}
+   */
+  const wave_open = new Map();
 
   /**
    * Normalize legacy string filter to array format.
@@ -104,7 +129,21 @@ export function createListView(
     getSelectedId: () => selected_id,
     row_class: 'issue-row',
     show_wave: true,
-    onWaveClick: (label) => toggleLabelFilter(label)
+    onWaveClick: (label) => toggleLabelFilter(label),
+    epicOf: (it) => {
+      const id = epicIdOf(/** @type {any} */ (it), epic_index);
+      return id
+        ? {
+            id,
+            title:
+              /** @type {any} */ (it).epic_title || epicTitleOf(id, epic_index)
+          }
+        : null;
+    },
+    depLookup: {
+      statusOf: (id) => epic_index.get(id)?.status,
+      dependentsOf: (id) => blocks_index.get(id) || []
+    }
   });
 
   /**
@@ -329,13 +368,19 @@ export function createListView(
         label_options.push(l);
       }
     }
-    // Sorting: closed list is a special case → sort by closed_at desc only
+    // Sorting: closed list is a special case → sort by closed_at desc only;
+    // everything else by bead id in natural order (`.9` before `.10`)
     if (
       stored_status_filters.length === 1 &&
       stored_status_filters[0] === 'closed'
     ) {
       filtered = filtered.slice().sort(cmpClosedDesc);
+    } else {
+      filtered = filtered.slice().sort(cmpBeadId);
     }
+    // Index of the loaded issues, for the Epic column
+    epic_index = new Map(issues_cache.map((it) => [String(it.id), it]));
+    blocks_index = buildBlocksIndex(issues_cache);
 
     return html`
       <div class="panel__header">
@@ -475,37 +520,85 @@ export function createListView(
                 class="table"
                 role="grid"
                 aria-rowcount=${String(filtered.length)}
-                aria-colcount="8"
+                aria-colcount="9"
               >
                 <colgroup>
-                  <col style="width: 100px" />
+                  <col style="width: 190px" />
                   <col style="width: 120px" />
                   <col />
+                  <col style="width: 200px" />
                   <col style="width: 70px" />
                   <col style="width: 120px" />
                   <col style="width: 160px" />
                   <col style="width: 130px" />
-                  <col style="width: 80px" />
+                  <col style="width: 170px" />
                 </colgroup>
                 <thead>
                   <tr role="row">
                     <th role="columnheader">ID</th>
                     <th role="columnheader">Type</th>
                     <th role="columnheader">Title</th>
+                    <th role="columnheader">Epic</th>
                     <th role="columnheader">Wave</th>
                     <th role="columnheader">Status</th>
                     <th role="columnheader">Assignee</th>
                     <th role="columnheader">Priority</th>
-                    <th role="columnheader">Deps</th>
+                    <th role="columnheader">Dependencies</th>
                   </tr>
                 </thead>
                 <tbody role="rowgroup">
-                  ${repeat(filtered, (it) => it.id, row_renderer)}
+                  ${bodyRows(filtered)}
                 </tbody>
               </table>
             </div>`}
       </div>
     `;
+  }
+
+  /**
+   * Table rows for the filtered list. When any issue has a wave label, rows
+   * are grouped under a header per wave (in wave order, "No wave" last) that
+   * collapses on click; otherwise the list stays flat. All rows stay in one
+   * tbody so keyboard navigation keeps working.
+   *
+   * @param {Issue[]} filtered
+   */
+  function bodyRows(filtered) {
+    const waves = groupByWave(filtered);
+    if (waves.length === 0) {
+      return repeat(filtered, (it) => it.id, row_renderer);
+    }
+    /** @type {Array<{ key: string, group?: import('../utils/labels.js').WaveGroup<Issue>, issue?: Issue }>} */
+    const entries = [];
+    for (const g of waves) {
+      entries.push({ key: `wave:${g.key}`, group: g });
+      if (wave_open.get(g.key) !== false) {
+        for (const it of g.items) {
+          entries.push({ key: it.id, issue: it });
+        }
+      }
+    }
+    return repeat(
+      entries,
+      (e) => e.key,
+      (e) => {
+        if (e.issue) {
+          return row_renderer(e.issue);
+        }
+        const g = /** @type {import('../utils/labels.js').WaveGroup<Issue>} */ (
+          e.group
+        );
+        const is_open = wave_open.get(g.key) !== false;
+        return waveHeaderRow(g, {
+          is_open,
+          columns: LIST_COLUMNS,
+          onToggle: () => {
+            wave_open.set(g.key, !is_open);
+            doRender();
+          }
+        });
+      }
+    );
   }
 
   /**
@@ -615,7 +708,12 @@ export function createListView(
               row.parentElement
             );
             if (tbody && tbody.querySelectorAll) {
-              const rows = Array.from(tbody.querySelectorAll('tr'));
+              // Issue rows only: wave group headers are skipped
+              const rows = Array.from(
+                /** @type {NodeListOf<HTMLTableRowElement>} */ (
+                  tbody.querySelectorAll('tr[data-issue-id]')
+                )
+              );
               const row_idx = Math.max(0, rows.indexOf(row));
               const col_idx = cell.cellIndex || 0;
               const next_idx =
@@ -646,7 +744,7 @@ export function createListView(
     const tbody = /** @type {HTMLTableSectionElement|null} */ (
       mount_element.querySelector('#list-root tbody')
     );
-    const items = tbody ? tbody.querySelectorAll('tr') : [];
+    const items = tbody ? tbody.querySelectorAll('tr[data-issue-id]') : [];
     if (items.length === 0) {
       return;
     }

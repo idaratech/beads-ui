@@ -6,6 +6,7 @@ import { attachWsServer, handleMessage, scheduleListRefresh } from './ws.js';
 
 // Mock adapters BEFORE importing ws.js to ensure the mock is applied
 vi.mock('./list-adapters.js', () => ({
+  invalidateGraphRows: vi.fn(),
   fetchListForSubscription: vi.fn(async () => {
     // Return a simple, deterministic list for any spec
     return {

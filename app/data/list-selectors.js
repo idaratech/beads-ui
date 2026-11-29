@@ -9,7 +9,7 @@
 /**
  * @typedef {{ id: string, title?: string, status?: Status, priority?: number, issue_type?: string, created_at?: number, updated_at?: number, closed_at?: number }} IssueLite
  */
-import { cmpClosedDesc, cmpPriorityThenCreated } from './sort.js';
+import { cmpBeadId, cmpClosedDesc } from './sort.js';
 
 /**
  * Factory for list selectors.
@@ -86,15 +86,15 @@ export function createListSelectors(issue_stores = undefined) {
     if (mode === 'closed') {
       merged.sort(cmpClosedDesc);
     } else {
-      // ready/blocked/in_progress share the same sort
-      merged.sort(cmpPriorityThenCreated);
+      // ready/blocked/in_progress share the same sort: bead id, natural order
+      merged.sort(cmpBeadId);
     }
     return merged;
   }
 
   /**
    * Get children for an epic subscribed as client id `epic:${id}`.
-   * Sorted as Issues List (priority asc → created asc).
+   * Sorted by bead id in natural order (`.9` before `.10`).
    *
    * @param {string} epic_id
    * @returns {IssueLite[]}
@@ -110,9 +110,7 @@ export function createListSelectors(issue_stores = undefined) {
     );
     const epic = arr.find((it) => String(it?.id || '') === String(epic_id));
     const dependents = Array.isArray(epic?.dependents) ? epic.dependents : [];
-    return /** @type {IssueLite[]} */ (
-      dependents.slice().sort(cmpPriorityThenCreated)
-    );
+    return /** @type {IssueLite[]} */ (dependents.slice().sort(cmpBeadId));
   }
 
   /**

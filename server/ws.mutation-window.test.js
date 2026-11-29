@@ -6,6 +6,7 @@ import { attachWsServer, handleMessage, scheduleListRefresh } from './ws.js';
 
 vi.mock('./bd.js', () => ({ runBdJson: vi.fn(), runBd: vi.fn() }));
 vi.mock('./list-adapters.js', () => ({
+  invalidateGraphRows: vi.fn(),
   fetchListForSubscription: vi.fn(async () => {
     return {
       ok: true,

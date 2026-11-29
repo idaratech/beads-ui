@@ -33,6 +33,22 @@ export function cmpPriorityThenCreated(a, b) {
   return ida < idb ? -1 : ida > idb ? 1 : 0;
 }
 
+const ID_COLLATOR = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: 'base'
+});
+
+/**
+ * Compare bead ids in natural order, so hierarchical ids sort as people read
+ * them: `feat-ab` < `feat-ab.9` < `feat-ab.10` < `feat-ab.10.1`.
+ *
+ * @param {{ id: string }} a
+ * @param {{ id: string }} b
+ */
+export function cmpBeadId(a, b) {
+  return ID_COLLATOR.compare(String(a?.id ?? ''), String(b?.id ?? ''));
+}
+
 /**
  * Compare by closed_at desc, then id asc for stability.
  *

@@ -114,3 +114,54 @@ export function collectWaves(issues) {
       return a.localeCompare(b);
     });
 }
+
+/**
+ * @template {{ labels?: unknown, status?: unknown }} T
+ * @typedef {{ key: string, text: string, items: T[], closed: number, total: number }} WaveGroup
+ */
+
+/**
+ * Group issues by wave for the epics view. An issue joins its lowest wave
+ * (by number) when it carries several; issues without a wave label go into a
+ * trailing group whose key is `''`. Item order inside a group is preserved.
+ * Returns an empty list when no issue has a wave label, so callers can fall
+ * back to a flat list.
+ *
+ * @template {{ labels?: unknown, status?: unknown }} T
+ * @param {T[]} issues
+ * @returns {WaveGroup<T>[]}
+ */
+export function groupByWave(issues) {
+  const waves = collectWaves(issues);
+  if (waves.length === 0) {
+    return [];
+  }
+  /** @type {Map<string, WaveGroup<T>>} */
+  const by_key = new Map();
+  for (const w of waves) {
+    by_key.set(w, {
+      key: w,
+      text: waveText(w),
+      items: [],
+      closed: 0,
+      total: 0
+    });
+  }
+  /** @type {WaveGroup<T>} */
+  const none = { key: '', text: 'No wave', items: [], closed: 0, total: 0 };
+  for (const it of issues) {
+    const own = waveLabels(it);
+    const key = waves.find((w) => own.includes(w));
+    const group = key ? /** @type {WaveGroup<T>} */ (by_key.get(key)) : none;
+    group.items.push(it);
+    group.total++;
+    if (String(it.status || '') === 'closed') {
+      group.closed++;
+    }
+  }
+  const out = Array.from(by_key.values());
+  if (none.items.length > 0) {
+    out.push(none);
+  }
+  return out;
+}

@@ -4,7 +4,8 @@
 import { html, render } from 'lit-html';
 import { repeat } from 'lit-html/directives/repeat.js';
 import { createListSelectors } from '../data/list-selectors.js';
-import { cmpClosedDesc, cmpPriorityThenCreated } from '../data/sort.js';
+import { cmpBeadId, cmpClosedDesc } from '../data/sort.js';
+import { groupByEpic } from '../utils/epics.js';
 import { createIssueIdRenderer } from '../utils/issue-id-renderer.js';
 import { debug } from '../utils/logging.js';
 import { createPriorityBadge } from '../utils/priority-badge.js';
@@ -110,7 +111,19 @@ export function createBoardView(
     }
   }
 
+  /**
+   * Every issue on the board by id, for finding each card's epic.
+   *
+   * @type {Map<string, any>}
+   */
+  let board_index = new Map();
+
   function template() {
+    board_index = new Map(
+      [...list_blocked, ...list_ready, ...list_in_progress, ...list_closed_raw]
+        .filter((it) => it && it.id)
+        .map((it) => [String(it.id), it])
+    );
     return html`
       <div class="panel__body board-root">
         ${columnTemplate('Blocked', 'blocked-col', list_blocked)}
@@ -172,14 +185,63 @@ export function createBoardView(
           role="list"
           aria-labelledby=${id + '-header'}
         >
-          ${repeat(
-            items,
-            (it) => it.id,
-            (it, index) => cardTemplate(it, title, index === 0)
-          )}
+          ${columnBody(id, title, items)}
         </div>
       </section>
     `;
+  }
+
+  /**
+   * Cards of a column grouped by epic: a small header per epic (title and
+   * count), then its cards. Flat when no card belongs to an epic. Cards keep
+   * the column's order inside a group; open columns are sorted by bead id.
+   *
+   * @param {string} col_id
+   * @param {string} column_title
+   * @param {IssueLite[]} items
+   */
+  function columnBody(col_id, column_title, items) {
+    const ordered =
+      col_id === 'closed-col' ? items : items.slice().sort(cmpBeadId);
+    const groups = groupByEpic(/** @type {any[]} */ (ordered), board_index);
+    if (groups.length === 0) {
+      return repeat(
+        ordered,
+        (it) => it.id,
+        (it, index) => cardTemplate(it, column_title, index === 0)
+      );
+    }
+    /** @type {Array<{ key: string, group?: { key: string, title: string, items: any[] }, issue?: IssueLite, first?: boolean }>} */
+    const entries = [];
+    let index = 0;
+    for (const g of groups) {
+      entries.push({ key: `epic:${g.key}`, group: g });
+      for (const it of g.items) {
+        entries.push({ key: it.id, issue: it, first: index === 0 });
+        index++;
+      }
+    }
+    return repeat(
+      entries,
+      (e) => e.key,
+      (e) =>
+        e.issue
+          ? cardTemplate(e.issue, column_title, e.first === true)
+          : html`<div
+              class="board-group__header"
+              role="presentation"
+              title=${e.group && e.group.key
+                ? `${e.group.key} · ${e.group.title}`
+                : 'Issues without an epic'}
+            >
+              <span class="board-group__title text-truncate"
+                >${e.group ? e.group.title : ''}</span
+              >
+              <span class="board-group__count"
+                >${e.group ? e.group.items.length : 0}</span
+              >
+            </div>`
+    );
   }
 
   /**
@@ -676,9 +738,9 @@ export function createBoardView(
           ready = ready.filter((i) => !in_progress_ids.has(i.id));
 
           // Sort as per column rules
-          ready.sort(cmpPriorityThenCreated);
-          blocked.sort(cmpPriorityThenCreated);
-          in_prog.sort(cmpPriorityThenCreated);
+          ready.sort(cmpBeadId);
+          blocked.sort(cmpBeadId);
+          in_prog.sort(cmpBeadId);
           list_ready = ready;
           list_blocked = blocked;
           list_in_progress = in_prog;
